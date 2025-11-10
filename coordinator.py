@@ -29,6 +29,7 @@ from agents.specialized_agents import (
     ValidationAgent,
     QualityAssessorAgent
 )
+from agents.table_extractor import TableExtractorAgent
 
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ class CoordinatorConfig:
     enable_proactive_monitoring: bool = True
     enable_peer_validation: bool = True
     parallel_chunks: int = 3
+    extract_tables: bool = False  # NEW: Enable table extraction
 
 
 class MultiAgentCoordinator:
@@ -80,6 +82,11 @@ class MultiAgentCoordinator:
             'validator': ValidationAgent(api_key),
             'quality_assessor': QualityAssessorAgent(api_key)
         }
+
+        # Optionally initialize table extractor
+        if config.extract_tables:
+            logger.info("Table extraction enabled - initializing TableExtractorAgent (Haiku)")
+            self.agents['table_extractor'] = TableExtractorAgent(api_key)
 
         # Load and cache PDF
         self._pdf_base64: Optional[str] = None
@@ -412,6 +419,40 @@ class MultiAgentCoordinator:
 
         if assessment.data['needs_improvement']:
             logger.warning("  ⚠ Quality below target - consider manual review")
+
+    async def extract_tables(self) -> List[Dict[str, Any]]:
+        """
+        Extract all tables from the PDF using TableExtractorAgent.
+
+        Returns:
+            List of table dictionaries with structure preserved
+        """
+        if 'table_extractor' not in self.agents:
+            logger.warning("Table extraction not enabled - skipping")
+            return []
+
+        logger.info("\n📊 Extracting tables from PDF...")
+
+        task = {
+            'pdf_base64': self._pdf_base64,
+            'table_ids': None,  # Extract all tables
+            'strategy': 'detailed',  # Use detailed strategy for accuracy
+            'preserve_formatting': True
+        }
+
+        response = await self.agents['table_extractor'].process(task)
+        tables = response.data
+        confidence = response.confidence
+
+        logger.info(f"  ✓ Extracted {len(tables)} table(s) with {confidence:.2f} confidence")
+
+        for idx, table in enumerate(tables, start=1):
+            table_id = table.get('table_id', f'Table {idx}')
+            rows = len(table.get('rows', []))
+            cols = len(table.get('headers', []))
+            logger.info(f"    → {table_id}: {rows} rows × {cols} columns")
+
+        return tables
 
     def get_system_statistics(self) -> Dict[str, Any]:
         """Get statistics about the multi-agent system performance"""

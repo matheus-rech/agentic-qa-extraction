@@ -177,12 +177,15 @@ class ExcelCreator:
     """Create professionally formatted Excel files"""
 
     @staticmethod
-    def create_excel(qa_data: List[Dict], output_path: Path, metadata: Dict = None):
-        """Create Excel workbook with Q&A data and metadata"""
+    def create_excel(qa_data: List[Dict], output_path: Path, metadata: Dict = None, tables_data: List[Dict] = None):
+        """Create Excel workbook with Q&A data, tables, and metadata"""
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+        from openpyxl.utils import get_column_letter
 
         logging.info(f"Creating Excel workbook: {output_path.name}")
+        if tables_data:
+            logging.info(f"  Including {len(tables_data)} table(s)")
 
         wb = Workbook()
         ws = wb.active
@@ -287,9 +290,109 @@ class ExcelCreator:
                 elif key:
                     cell_a.font = Font(bold=True)
 
+        # Add table sheets if provided
+        if tables_data:
+            ExcelCreator._add_table_sheets(wb, tables_data)
+
         # Save
         wb.save(output_path)
         logging.info(f"✓ Excel created: {output_path.name}")
+
+    @staticmethod
+    def _add_table_sheets(wb: 'Workbook', tables_data: List[Dict]):
+        """Add table sheets to workbook with professional formatting"""
+        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+        from openpyxl.utils import get_column_letter
+
+        def sanitize_sheet_name(name: str, max_length: int = 31) -> str:
+            """Sanitize sheet name for Excel compatibility"""
+            invalid_chars = [':', '\\', '/', '?', '*', '[', ']']
+            for char in invalid_chars:
+                name = name.replace(char, '-')
+            return name[:max_length] if len(name) > max_length else name
+
+        for idx, table in enumerate(tables_data, start=1):
+            table_id = table.get('table_id', f'Table {idx}')
+            sheet_name = sanitize_sheet_name(table_id)
+
+            logging.info(f"  → Creating sheet: {sheet_name}")
+
+            # Create worksheet
+            ws = wb.create_sheet(title=sheet_name)
+
+            # Title
+            title = table.get('title', table_id)
+            ws['A1'] = title
+            ws['A1'].font = Font(size=14, bold=True, color="1F4E78")
+            ws['A1'].alignment = Alignment(horizontal='left', vertical='center')
+
+            # Styling
+            header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+            header_font = Font(bold=True, color="FFFFFF", size=11)
+            border = Border(
+                left=Side(style='thin'),
+                right=Side(style='thin'),
+                top=Side(style='thin'),
+                bottom=Side(style='thin')
+            )
+
+            # Write headers (row 3)
+            headers = table.get('headers', [])
+            header_row = 3
+            for col_idx, header in enumerate(headers, start=1):
+                cell = ws.cell(row=header_row, column=col_idx)
+                cell.value = header
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+                cell.border = border
+
+            # Write data rows
+            rows = table.get('rows', [])
+            data_start_row = header_row + 1
+
+            for row_idx, row_data in enumerate(rows, start=data_start_row):
+                for col_idx, cell_value in enumerate(row_data, start=1):
+                    cell = ws.cell(row=row_idx, column=col_idx)
+                    cell.value = cell_value
+                    cell.border = border
+                    cell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+
+                    # Alternate row colors
+                    if row_idx % 2 == 0:
+                        cell.fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+
+            # Auto-adjust column widths
+            for col_idx, header in enumerate(headers, start=1):
+                column_letter = get_column_letter(col_idx)
+                max_length = len(str(header))
+                for row_idx in range(data_start_row, data_start_row + len(rows)):
+                    cell_value = ws.cell(row=row_idx, column=col_idx).value
+                    if cell_value:
+                        max_length = max(max_length, len(str(cell_value)))
+                adjusted_width = min(max_length + 2, 50)
+                ws.column_dimensions[column_letter].width = adjusted_width
+
+            # Add metadata at bottom
+            metadata = table.get('metadata', {})
+            if metadata:
+                metadata_row = data_start_row + len(rows) + 2
+                ws.cell(row=metadata_row, column=1, value="Table Metadata:")
+                ws.cell(row=metadata_row, column=1).font = Font(bold=True, italic=True, size=9)
+
+                metadata_info = [
+                    f"Rows: {metadata.get('row_count', len(rows))}",
+                    f"Columns: {metadata.get('column_count', len(headers))}",
+                    f"Total Cells: {metadata.get('cell_count', len(rows) * len(headers))}"
+                ]
+
+                if metadata.get('has_numeric_data'):
+                    metadata_info.append("Contains numeric data")
+                if metadata.get('has_percentage_columns'):
+                    metadata_info.append("Contains percentages")
+
+                ws.cell(row=metadata_row + 1, column=1, value=" | ".join(metadata_info))
+                ws.cell(row=metadata_row + 1, column=1).font = Font(italic=True, size=9, color="666666")
 
 
 async def main():
@@ -331,6 +434,8 @@ Examples:
                        help="Disable proactive quality monitoring")
     parser.add_argument('--disable-peer-validation', action='store_true',
                        help="Disable peer validation")
+    parser.add_argument('--extract-tables', action='store_true',
+                       help="Extract tables from PDF in addition to Q&A (creates multi-sheet Excel)")
     parser.add_argument('--verbose', '-v', action='store_true',
                        help="Enable verbose logging")
 
@@ -375,7 +480,8 @@ Examples:
         max_retries=args.max_retries,
         enable_proactive_monitoring=not args.disable_proactive,
         enable_peer_validation=not args.disable_peer_validation,
-        parallel_chunks=args.parallel
+        parallel_chunks=args.parallel,
+        extract_tables=args.extract_tables  # NEW: Enable table extraction
     )
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -387,6 +493,11 @@ Examples:
 
         # Extract all Q&A pairs
         qa_data = await coordinator.extract_all_with_consensus()
+
+        # Extract tables if requested
+        tables_data = []
+        if config.extract_tables:
+            tables_data = await coordinator.extract_tables()
 
         # Get system statistics
         stats = coordinator.get_system_statistics()
@@ -409,7 +520,7 @@ Examples:
 
         logger.info(f"✓ JSON saved: {json_file.name}")
 
-        # Create Excel
+        # Create Excel (multi-sheet if tables extracted)
         excel_file = output_dir / f"{pdf_path.stem}_QA_Agentic_{timestamp}.xlsx"
         metadata = {
             'total_questions': config.total_questions,
@@ -417,10 +528,11 @@ Examples:
             'confidence_threshold': config.confidence_threshold,
             'proactive_monitoring': config.enable_proactive_monitoring,
             'peer_validation': config.enable_peer_validation,
+            'tables_extracted': len(tables_data) if tables_data else 0,
             **stats
         }
 
-        ExcelCreator.create_excel(qa_data, excel_file, metadata)
+        ExcelCreator.create_excel(qa_data, excel_file, metadata, tables_data=tables_data)
 
         # Final summary
         logger.info("\n" + "=" * 80)
@@ -430,9 +542,13 @@ Examples:
         logger.info(f"Average Confidence: {stats['avg_confidence']:.2f}")
         logger.info(f"Total Retries: {stats['total_retries']}")
         logger.info(f"Failed Chunks: {stats['failed_chunks']}")
+        if tables_data:
+            logger.info(f"Tables Extracted: {len(tables_data)}")
         logger.info(f"\nOutputs:")
         logger.info(f"  JSON: {json_file}")
         logger.info(f"  Excel: {excel_file}")
+        if tables_data:
+            logger.info(f"    └─ Includes {len(tables_data)} table sheet(s)")
         logger.info(f"  Log: {log_file}")
         logger.info("=" * 80)
 
