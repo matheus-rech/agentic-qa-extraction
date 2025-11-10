@@ -1,0 +1,16 @@
+#!/bin/bash
+# Convenient wrapper script for running agentic extraction with API key from .env
+
+# Load API key from .env file
+if [ -f .env ]; then
+    export $(grep -v '^#' .env | xargs)
+fi
+
+# Check if API key is set
+if [ -z "$ANTHROPIC_API_KEY" ]; then
+    echo "ERROR: ANTHROPIC_API_KEY not found in .env file"
+    echo "Please create .env file with: ANTHROPIC_API_KEY=your-key-here"
+    exit 1
+fi
+
+python agentic_qa_extractor.py "$@"
